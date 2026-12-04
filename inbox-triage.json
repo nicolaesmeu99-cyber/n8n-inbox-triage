@@ -1,0 +1,192 @@
+{
+  "name": "Inbox Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "postProcessAction": "nothing",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "c85b3ae5-fec4-42af-b952-8a1b73c45d03",
+      "name": "Watch Inbox"
+    },
+    {
+      "parameters": {
+        "jsCode": "function stripJunk(text) {\n  let t = text;\n  t = t.replace(/&#(847|8203|8204|8205|65279|173);/gi, ' ');\n  t = t.replace(/[\\u034F\\u200B-\\u200D\\u2060\\uFEFF\\u00AD]/g, '');\n  for (let i = 0; i < 5; i++) {\n    const before = t;\n    t = t.replace(/@media[^{]*\\{[^}]*\\}/gi, ' ');\n    t = t.replace(/@[a-z-]+[^{;]*;/gi, ' ');\n    t = t.replace(/[.#]?[a-zA-Z][\\w\\-.: >,\\[\\]=\"'#]*\\{[^{}]*\\}/g, ' ');\n    t = t.replace(/[a-zA-Z-]+\\s*:\\s*[^;{}]{1,80};\\s*/g, ' ');\n    if (t === before) break;\n  }\n  return t.replace(/[{}]/g, ' ');\n}\n\nfunction cleanHtml(html) {\n  let t = String(html);\n  t = t.replace(/<style[\\s\\S]*?<\\/style>/gi, ' ');\n  t = t.replace(/<script[\\s\\S]*?<\\/script>/gi, ' ');\n  t = t.replace(/<!--[\\s\\S]*?-->/g, ' ');\n  t = t.replace(/<[^>]+>/g, ' ');\n  t = t.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');\n  t = t.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');\n  t = t.replace(/&quot;/gi, '\"').replace(/&#39;/gi, \"'\");\n  t = t.replace(/&[a-z]+;/gi, ' ');\n  t = stripJunk(t);\n  return t.replace(/\\s+/g, ' ').replace(/^[\\s;:,.›»\\-|]+/, '').trim();\n}\n\nfunction cleanPlain(plain) {\n  let t = String(plain);\n  t = t.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');\n  t = stripJunk(t);\n  return t.replace(/\\s+/g, ' ').replace(/^[\\s;:,.›»\\-|]+/, '').trim();\n}\n\nfunction readability(s) {\n  if (!s) return 0;\n  const good = (s.match(/[a-zA-ZăâîșțĂÂÎȘȚ0-9\\s.,!?'\"()\\-:@/]/g) || []).length;\n  return good / s.length;\n}\n\nfunction pickBody(j) {\n  const plain = cleanPlain(j.textPlain || '');\n  const html = cleanHtml(j.textHtml || '');\n  if (plain.length > 40 && readability(plain) > 0.85) return plain.slice(0, 2000);\n  if (html.length > 40 && readability(html) > 0.85) return html.slice(0, 2000);\n  return (plain.length >= html.length ? plain : html).slice(0, 2000);\n}\n\nfunction buildPrompt(from, subject, body) {\n  return (\n    'You are an email triage assistant for a one-person IT support business.\\n' +\n    'Today is Friday, 2026-12-04. Resolve relative dates against today.\\n\\n' +\n    'Classify the email below. Return ONLY valid JSON, no markdown:\\n' +\n        '{\"category\":\"client|invoice|security|recruiting|contract|newsletter|notification|spam|personal\",' +\n    '\"priority\":\"P1|P2|P3|P4\",\"summary\":\"one sentence, max 20 words\",' +\n    '\"action_required\":true,\"deadline\":\"YYYY-MM-DD or null\",\"confidence\":0.0}\\n\\n' +\n    'Priority rules:\\n' +\n    'P1 = money at risk, blocked client, deadline within 48h, password changed, recovery email changed, payment method changed\\n' +\n    'P2 = new device or location login, security alert needing verification, deadline this week, needs reply soon\\n' +\n    'P3 = needs reply, no urgency\\n' +\n    'P4 = no action needed (newsletters, marketing, promotional)\\n' +\n    'Security events always round UP. If unsure between two levels, choose the higher one.\\n' +\n    'FROM: ' + from + '\\n' +\n    'SUBJECT: ' + subject + '\\n' +\n    'BODY: ' + body\n  );\n}\n\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const uid = j.attributes?.uid;\n  const from = typeof j.from === 'string' ? j.from : (j.from?.text || '');\n  const subject = j.subject || '';\n  const body = pickBody(j);\n\n  out.push({\n    json: {\n      ref: String(uid ?? ''),\n      from,\n      subject,\n      date: j.date || '',\n      body,\n      prompt: buildPrompt(from, subject, body),\n    },\n  });\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "8ef9a175-00a9-4a85-9764-6ac4186a173f",
+      "name": "Clean Email"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://YOUR_OLLAMA_HOST:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-oss-20b:latest\",\n  \"format\": \"json\",\n  \"stream\": false,\n  \"options\": { \"temperature\": 0.1, \"num_predict\": 600 },\n  \"prompt\": {{ JSON.stringify($json.prompt) }}\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "32cd2f78-e8e8-40f5-9fc8-83b62875261a",
+      "name": "AI Classify",
+      "retryOnFail": false,
+      "waitBetweenTries": 1200
+    },
+    {
+      "parameters": {
+        "jsCode": "const orig = $('Clean Email').all();\nconst items = $input.all();\nconst out = [];\nconst today = new Date().toISOString().slice(0, 10);\n\nfor (let i = 0; i < items.length; i++) {\n  const r = items[i].json.response ?? '';\n  let p;\n  try {\n    p = JSON.parse(r);\n  } catch (e) {\n    p = { category: 'unknown', priority: 'P3', summary: 'Could not parse',\n          action_required: false, deadline: null, confidence: 0 };\n  }\n\n  // regula 1: securitatea urca mereu la P1, indiferent ce zice modelul\n  if (p.category === 'security') {\n    p.priority = 'P1';\n    p.action_required = true;\n  }\n\n  // regula 2: termenul e azi -> P1\n  if (p.deadline && String(p.deadline).slice(0, 10) === today && p.priority !== 'P1') {\n    p.priority = 'P1';\n  }\n\n  const o = orig[i]?.json ?? {};\n  out.push({\n    json: {\n      ref: o.ref,\n      from: o.from,\n      subject: o.subject,\n      date: o.date,\n      category: p.category,\n      priority: p.priority,\n      summary: p.summary,\n      action_required: p.action_required,\n      deadline: p.deadline,\n      confidence: p.confidence,\n    },\n  });\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "25586d37-9e5d-4fe6-a772-63a5d475d6c5",
+      "name": "Extract Result"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "4c869ef4-2c85-49cc-8dc9-d7414e145cf1",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "=P1",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            },
+            {
+              "id": "7b9993ae-4dea-42b3-aa58-f1d19916378d",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "P2",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        0
+      ],
+      "id": "e77d00c2-b6a3-42ed-a196-5424cdfd2137",
+      "name": "Needs Alert?"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "=🔴 {{ $json.priority }} · {{ $json.category }}\n{{ $json.summary }}\n\nDe la: {{ $json.from }}\nSubiect: {{ $json.subject }}",
+        "additionalFields": {
+          "appendAttribution": false
+        },
+        "appendAttribution": false
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1152,
+        -176
+      ],
+      "id": "2dc42006-9fa2-45fa-8db0-154b78fd4f06",
+      "name": "Telegram Alert"
+    }
+  ],
+  "connections": {
+    "Watch Inbox": {
+      "main": [
+        [
+          {
+            "node": "Clean Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Email": {
+      "main": [
+        [
+          {
+            "node": "AI Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Classify": {
+      "main": [
+        [
+          {
+            "node": "Extract Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Result": {
+      "main": [
+        [
+          {
+            "node": "Needs Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Alert?": {
+      "main": [
+        [
+          {
+            "node": "Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {}
+}

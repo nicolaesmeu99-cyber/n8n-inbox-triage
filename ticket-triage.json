@@ -1,0 +1,78 @@
+{
+  "name": "Ticket Triage (deterministic)",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// Ticket triage — deterministic classifier\n// Input : items with json.body.text\n// Output: routing + priority + SLA deadline per ticket\n\nconst RULES = [\n  {\n    category: 'bug', team: 'engineering', base_severity: 'high', sla_hours: 4,\n    signals: ['error', 'exception', '500', '502', '503', 'timeout',\n              'not loading', \"doesn't work\", 'does not work', 'broken',\n              'crash', 'fails', 'failing', 'unavailable', 'cannot save'],\n  },\n  {\n    category: 'billing', team: 'finance', base_severity: 'medium', sla_hours: 24,\n    signals: ['invoice', 'billing', 'charged', 'charge', 'refund', 'payment',\n              'vat', 'subscription', 'amount', 'credit note', 'overdue',\n              'purchase order'],\n  },\n  {\n    category: 'configuration', team: 'support', base_severity: 'medium', sla_hours: 24,\n    signals: ['setup', 'set up', 'configure', 'configuration', 'sso', 'saml',\n              'permission', 'access', 'password', 'login', 'connect',\n              'install', 'onboarding'],\n  },\n  {\n    category: 'feature', team: 'product', base_severity: 'low', sla_hours: 72,\n    signals: ['feature request', 'would be useful', 'would be great',\n              'would be nice', 'suggestion', 'please add', 'support for',\n              'export to', 'roadmap', 'it would help'],\n  },\n];\n\n// Scope of the damage — second axis, independent of category\nconst IMPACT_SIGNALS = ['all users', 'all customers', 'every customer', 'production',\n                        'revenue', 'blocking', 'cannot work', 'entire team',\n                        'checkout', 'go-live', 'launch'];\n\nconst SEVERITY_ORDER = ['low', 'medium', 'high', 'critical'];\n\n// priority = f(severity, impact)\nconst PRIORITY_MATRIX = {\n  critical: { high: 'P1', normal: 'P1' },\n  high:     { high: 'P1', normal: 'P2' },\n  medium:   { high: 'P2', normal: 'P3' },\n  low:      { high: 'P3', normal: 'P4' },\n};\n\nconst ESCALATION = {\n  engineering: 'on-call engineer',\n  finance:     'finance lead',\n  support:     'support lead',\n  product:     'product manager',\n};\n\nfunction bumpSeverity(severity, steps) {\n  const i = SEVERITY_ORDER.indexOf(severity);\n  return SEVERITY_ORDER[Math.min(SEVERITY_ORDER.length - 1, i + steps)];\n}\n\n// keep only the longest of overlapping signals (\"charged\" hides \"charge\")\nfunction dedupe(arr) {\n  return arr.filter(a => !arr.some(b => b !== a && b.includes(a)));\n}\n\n// same text always yields the same id — safe against duplicate submissions\nfunction ticketId(text, salt) {\n  let h = 5381;\n  const s = text + '|' + salt;\n  for (let i = 0; i < s.length; i++) {\n    h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;\n  }\n  return 'TCK-' + h.toString(36).toUpperCase().padStart(6, '0').slice(-6);\n}\n\nconst items = $input.all();\nconst output = [];\n\nfor (let index = 0; index < items.length; index++) {\n  const item = items[index];\n  const raw = item.json.body?.text ?? item.json.text ?? '';\n  const text = String(raw).trim();\n  const haystack = text.toLowerCase();\n\n  // 1. category — first matching rule wins (bug is first on purpose)\n  const rule = RULES.find(r => r.signals.some(sig => haystack.includes(sig)));\n\n  const category   = rule ? rule.category : 'unknown';\n  const team       = rule ? rule.team : 'support';\n  const sla_hours  = rule ? rule.sla_hours : 48;\n  const matched    = rule ? dedupe(rule.signals.filter(s => haystack.includes(s))) : [];\n  const impactHits = dedupe(IMPACT_SIGNALS.filter(s => haystack.includes(s)));\n\n  // 2. severity — base from category, raised by scope\n  let severity = rule ? rule.base_severity : 'medium';\n  if (impactHits.length > 0) {\n    severity = bumpSeverity(severity, category === 'bug' ? 2 : 1);\n  }\n\n  // 3. priority + real deadline\n  const priority    = PRIORITY_MATRIX[severity][impactHits.length > 0 ? 'high' : 'normal'];\n  const received_at = new Date().toISOString();\n  const due_at      = new Date(Date.now() + sla_hours * 3600 * 1000).toISOString();\n\n  // 4. confidence — honest about how much evidence we had\n  const evidence = matched.length + impactHits.length;\n  let confidence = 0.2;\n  if (evidence === 1) confidence = 0.6;\n  if (evidence === 2) confidence = 0.75;\n  if (evidence >= 3) confidence = 0.9;\n\n  output.push({\n    json: {\n      ticket_id:        ticketId(text, index),\n      schema_version:   '1.0',\n      received_at,\n      text,\n      category,\n      team,\n      severity,\n      priority,\n      sla_hours,\n      due_at,\n      escalated:        priority === 'P1',\n      escalation_owner: ESCALATION[team],\n      signals_matched:  matched,\n      impact_matched:   impactHits,\n      confidence,\n      status:           rule ? 'routed' : 'needs_human_review',\n    },\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "e05f115d-5cdf-461c-9076-cc3bb53f7f9e",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ticket",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        -400,
+        64
+      ],
+      "id": "645f4f52-7915-4cf5-9cbe-818d2f41c378",
+      "name": "Webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {}
+      },
+      "id": "b1e0c9a2-4f3d-4a51-9c77-2d5e8a1c3f60",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        444,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {}
+}
